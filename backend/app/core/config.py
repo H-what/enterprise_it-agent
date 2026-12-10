@@ -22,5 +22,20 @@ class Settings(BaseSettings):
     qwen_chat_model: str = "qwen-plus"
     qwen_embedding_model: str = "text-embedding-v3"
 
+    # PostgreSQL / pgvector
+    pg_host: str = "localhost"
+    pg_port: int = 5432
+    pg_user: str = "admin"
+    pg_password: str = "123456"
+    pg_database: str = "vectordb"
+
+    @property
+    def pg_connection(self) -> str:
+        """SQLAlchemy 连接串（psycopg3 驱动）。"""
+        return (
+            f"postgresql+psycopg://{self.pg_user}:{self.pg_password}"
+            f"@{self.pg_host}:{self.pg_port}/{self.pg_database}"
+        )
+
 
 settings = Settings()

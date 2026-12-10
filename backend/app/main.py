@@ -2,7 +2,7 @@
 
 from fastapi import FastAPI
 
-from app.api import chat, health
+from app.api import chat, documents, health
 from app.core.config import settings
 from app.core.logging import setup_logging
 
@@ -12,6 +12,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title=settings.app_name)
     app.include_router(health.router)
     app.include_router(chat.router)
+    app.include_router(documents.router)
     return app
 
 
