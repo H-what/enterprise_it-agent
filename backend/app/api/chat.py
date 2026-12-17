@@ -1,74 +1,43 @@
-"""聊天接口：RAG 问答（检索知识库 + 调用通义千问）。"""
+"""New messages start a turn. Approval resumes the existing turn."""
+
+from typing import Literal
+from uuid import UUID
 
 from fastapi import APIRouter
-from langchain_core.documents import Document
-from langchain_openai import ChatOpenAI
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
-from app.core.config import settings
-from app.rag import retriever
+from app.api.auth import CurrentUser
+from app.services import recovery, turns
 
 router = APIRouter()
 
-_PROMPT_TEMPLATE = """根据以下文档片段回答用户问题，并在回答末尾标注引用的片段编号（如 [1][2]）。
-如果所有片段都与问题无关，只回答"知识库中未找到相关内容"，不要编造。
-
-{context}
-
-问题：{question}"""
-
 
 class ChatRequest(BaseModel):
-    message: str
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    message: str = Field(min_length=1, max_length=50000, pattern=r"^[^\x00]+$")
+    thread_id: UUID | None = None
+    client_message_id: UUID | None = None
 
 
-class Source(BaseModel):
-    document: str
-    content: str
+class Confirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    thread_id: UUID
+    turn_id: UUID
+    request_id: UUID
+    action: Literal["approve", "cancel"]
 
 
-class ChatResponse(BaseModel):
-    reply: str
-    sources: list[Source] = []
-
-
-def _build_llm() -> ChatOpenAI:
-    return ChatOpenAI(
-        model=settings.qwen_chat_model,
-        base_url=settings.qwen_base_url,
-        api_key=settings.qwen_api_key,
-        temperature=0.7,
+@router.post("/chat")
+def chat(req: ChatRequest, user: CurrentUser):
+    turn_id, created = turns.begin(
+        user["user_id"], req.thread_id, req.message, req.client_message_id
     )
+    if created and (turn := turns.claim(turn_id)):
+        return recovery.execute(turn)
+    return turns.latest(turn_id)
 
 
-def _build_context(docs: list[Document]) -> tuple[str, list[Source]]:
-    parts: list[str] = []
-    sources: list[Source] = []
-    for i, doc in enumerate(docs, start=1):
-        parts.append(f"[{i}] {doc.page_content}")
-        sources.append(
-            Source(
-                document=doc.metadata.get("source", "unknown"),
-                content=doc.page_content,
-            )
-        )
-    return "\n\n".join(parts), sources
-
-
-@router.post("/chat", response_model=ChatResponse)
-def chat(req: ChatRequest) -> ChatResponse:
-    if not settings.qwen_api_key:
-        return ChatResponse(
-            reply="错误：未配置 QWEN_API_KEY。请将 .env.example 复制为 .env 并填写。",
-            sources=[],
-        )
-    try:
-        docs = retriever.search(req.message, k=4)
-        if not docs:
-            return ChatResponse(reply="知识库中未找到相关内容。", sources=[])
-        context, sources = _build_context(docs)
-        prompt = _PROMPT_TEMPLATE.format(context=context, question=req.message)
-        message = _build_llm().invoke(prompt)
-        return ChatResponse(reply=str(message.content), sources=sources)
-    except Exception as exc:  # noqa: BLE001 - 对外返回可读错误
-        return ChatResponse(reply=f"模型调用失败：{exc}", sources=[])
+@router.post("/chat/confirm")
+def confirm(req: Confirmation, user: CurrentUser):
+    claimed = turns.claim(req.turn_id, confirmation=req, user=user["user_id"])
+    return recovery.execute(claimed) if claimed else turns.latest(req.turn_id)

@@ -1,5 +1,7 @@
 """应用配置：从 .env 读取环境变量。"""
 
+from urllib.parse import quote
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,6 +17,8 @@ class Settings(BaseSettings):
     # 应用
     app_name: str = "Enterprise IT Knowledge Base & Ticket Agent"
     log_level: str = "INFO"
+    jwt_secret: str = ""
+    qwen_summary_model: str = "qwen-plus"
 
     # 通义千问 / DashScope（OpenAI 兼容接口）
     qwen_api_key: str = ""
@@ -26,14 +30,14 @@ class Settings(BaseSettings):
     pg_host: str = "localhost"
     pg_port: int = 5432
     pg_user: str = "admin"
-    pg_password: str = "123456"
-    pg_database: str = "vectordb"
+    pg_password: str = ""
+    pg_database: str = "it_agent"
 
     @property
     def pg_connection(self) -> str:
         """SQLAlchemy 连接串（psycopg3 驱动）。"""
         return (
-            f"postgresql+psycopg://{self.pg_user}:{self.pg_password}"
+            f"postgresql+psycopg://{quote(self.pg_user, safe='')}:{quote(self.pg_password, safe='')}"
             f"@{self.pg_host}:{self.pg_port}/{self.pg_database}"
         )
 
