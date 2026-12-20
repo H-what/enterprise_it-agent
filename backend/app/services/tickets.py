@@ -17,7 +17,8 @@ def _find(context, ticket_id=None, category=None, active_only=False):
         params.append(category)
     if active_only:
         filters.append("status IN ('open','in_progress')")
-    with connect() as conn:
+    with connect(bounded=True) as conn:
+        context.check_budget()
         rows = conn.execute(
             """SELECT ticket_id, title, category, priority, status, updated_at FROM it_ticket
             WHERE """
@@ -38,7 +39,7 @@ def duplicates(context, category):
 
 def commit(context, draft):
     params = {**draft, "user": context.user_id, "thread": context.thread_id}
-    with connect() as conn:
+    with connect(bounded=True) as conn:
         check_owner(conn, context)
         approved = conn.execute(
             """SELECT 1 FROM conversation_turns
@@ -47,6 +48,7 @@ def commit(context, draft):
         ).fetchone()
         if not approved:
             raise ValueError("Unapproved ticket request")
+        context.check_budget()
         conn.execute(
             """INSERT INTO it_ticket
             (request_id,requester_id,thread_id,category,title,description,priority)

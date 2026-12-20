@@ -14,6 +14,12 @@ def _get_vector_store() -> PGVector:
         embeddings=get_embeddings(),
         collection_name=COLLECTION_NAME,
         connection=settings.pg_connection,
+        engine_args={
+            "connect_args": {
+                "connect_timeout": 5,
+                "options": "-c lock_timeout=3000 -c statement_timeout=30000",
+            }
+        },
     )
 
 

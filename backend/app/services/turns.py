@@ -7,6 +7,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
 from app.core.db import connect
+from app.services.budget import LIMIT_MS
 from app.services.leases import check_owner
 
 
@@ -74,7 +75,7 @@ def begin(user, thread, content, client_id):
 
 def claim(turn, *, confirmation=None, user=None):
     owner = uuid4()
-    with connect() as conn:
+    with connect(bounded=True) as conn:
         if confirmation:
             req = confirmation
             owned(conn, req.thread_id, user)
@@ -102,19 +103,20 @@ def claim(turn, *, confirmation=None, user=None):
             SET status=CASE WHEN status='pending' THEN 'running' ELSE 'recovering' END,
                 retry_count=retry_count+CASE WHEN status='pending' THEN 0 ELSE 1 END,
                 updated_at=now(), lease_owner=%s,lease_version=lease_version+1,
-                lease_expires_at=now()+interval '60 seconds'
+                lease_expires_at=clock_timestamp()+interval '60 seconds'
             FROM conversations c JOIN users u USING(user_id)
             WHERE t.thread_id=c.thread_id AND NOT c.is_deleted AND u.is_active
             AND t.turn_id=%s AND (status='pending' OR
-                (status IN ('running','recovering') AND lease_expires_at<=now() AND retry_count<3))
+                (status IN ('running','recovering') AND lease_expires_at<=now()
+                 AND retry_count<3 AND elapsed_ms<%s AND closeout_attempts=0))
             RETURNING t.*,c.user_id""",
-            (owner, turn),
+            (owner, turn, LIMIT_MS),
         ).fetchone()
 
 
 def latest(turn):
     # Call only after verifying the turn's owner at the API boundary.
-    with connect() as conn:
+    with connect(bounded=True) as conn:
         row = conn.execute(
             """SELECT t.thread_id,t.status,m.payload FROM conversation_turns t
             LEFT JOIN LATERAL (SELECT payload FROM messages WHERE turn_id=t.turn_id
@@ -147,8 +149,9 @@ def publish(ctx, response, *, failed=False):
         "thread_id": ctx.thread_id,
         "message_id": str(mid),
     }
-    with connect() as conn:
+    with connect(bounded=True) as conn:
         check_owner(conn, ctx)
+        ctx.check_budget()
         inserted = conn.execute(
             """INSERT INTO messages(message_id,thread_id,turn_id,role,content,sources,payload)
             VALUES (%s,%s,%s,'assistant',%s,%s,%s)
@@ -168,12 +171,20 @@ def publish(ctx, response, *, failed=False):
             ).fetchone()
             if old["payload"] != payload:
                 raise ValueError("Conflicting assistant message")
+        ctx.check_budget()
         conn.execute(
             """UPDATE conversation_turns SET status=%s,updated_at=now(),
             pending_request_id=COALESCE(%s,pending_request_id),
             completed_at=CASE WHEN %s THEN NULL ELSE now() END,
+            elapsed_ms=GREATEST(elapsed_ms,%s),
             lease_owner=NULL,lease_expires_at=NULL WHERE turn_id=%s""",
-            (status, draft["request_id"] if draft else None, bool(draft), ctx.turn_id),
+            (
+                status,
+                draft["request_id"] if draft else None,
+                bool(draft),
+                ctx.elapsed_ms(),
+                ctx.turn_id,
+            ),
         )
         conn.execute(
             "UPDATE conversations SET updated_at=now() WHERE thread_id=%s",

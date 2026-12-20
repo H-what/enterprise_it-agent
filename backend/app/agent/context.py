@@ -15,7 +15,10 @@ from langchain_core.messages import (
 )
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_openai import ChatOpenAI
+from langgraph.runtime import Runtime
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.services.budget import BudgetExceeded
 
 logger = logging.getLogger(__name__)
 
@@ -209,7 +212,7 @@ def _ticket_ids(messages):
                     yield row["ticket_id"]
 
 
-def summarize(state: dict) -> dict:
+def summarize(state: dict, runtime: Runtime = None) -> dict:
     """Return an atomic add_messages update, or leave the completed turn untouched."""
     if state.get("pending_ticket") is not None or state.get("final_response") is None:
         return {}
@@ -250,6 +253,8 @@ def summarize(state: dict) -> dict:
         ]
         if _cost(request) > _INPUT_LIMIT:
             return {}
+        if runtime and runtime.context:
+            runtime.context.check_budget()
         summary = _generate(request).model_dump(mode="json")
         trusted = set(old.get("ticket_ids", [])) | set(_ticket_ids(removed))
         if (
@@ -261,6 +266,8 @@ def summarize(state: dict) -> dict:
             "summary": summary,
             "messages": [RemoveMessage(id=m.id) for m in removed],
         }
+    except BudgetExceeded:
+        return {}
     except Exception:  # noqa: BLE001 - optional node must never lose a completed response
         # Never expose raw model output or employee data in logs.
         logger.warning("Could not summarize conversation; preserving history")

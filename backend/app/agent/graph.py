@@ -165,7 +165,8 @@ def build_graph(checkpointer):
 
     model = _model()
 
-    def agent(state: AgentState):
+    def agent(state: AgentState, runtime: Runtime[AgentContext]):
+        runtime.context.check_budget()
         count = state["llm_call_count"]
         if count >= MAX_MODEL:
             return {"route": "fallback"}
@@ -186,6 +187,7 @@ def build_graph(checkpointer):
             update["messages"][-1].content = response["reply"]
             return {**update, "route": "summarize"}
         start = monotonic()
+        runtime.context.check_budget()
         try:
             message = model.bind_tools(allowed, parallel_tool_calls=False).invoke(
                 messages
@@ -213,6 +215,7 @@ def build_graph(checkpointer):
         name = call["name"]
         args = tools.SCHEMAS[name].model_validate(call["args"]).model_dump()
         evidence = state["turn_evidence"]
+        runtime.context.check_budget()
         try:
             if name == "create_ticket":
                 matches = duplicates(runtime.context, args["category"])
@@ -231,6 +234,7 @@ def build_graph(checkpointer):
                 rows = query(runtime.context, **args)
                 key, field = "queried_tickets", "ticket_id"
         except Exception:  # noqa: BLE001 - isolate read-only service failures
+            runtime.context.check_budget()
             return _record(state, "工具执行失败", name + "_error")
         merged = {**evidence[key], **{row[field]: row for row in rows}}
         return _record(
@@ -238,6 +242,7 @@ def build_graph(checkpointer):
         )
 
     def commit_ticket(state: AgentState, runtime: Runtime[AgentContext]):
+        runtime.context.check_budget()
         draft = state["pending_ticket"]
         # Propagate uncertain writes so recovery can replay the same request ID.
         ticket = commit(runtime.context, draft)

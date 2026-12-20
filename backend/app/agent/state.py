@@ -1,6 +1,8 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from langgraph.graph import MessagesState
+
+from app.services.budget import TurnBudget
 
 
 @dataclass(frozen=True)
@@ -10,6 +12,14 @@ class AgentContext:
     turn_id: str
     owner: str
     version: int
+    budget: TurnBudget | None = field(default=None, compare=False, repr=False)
+
+    def check_budget(self):
+        if self.budget is not None:
+            self.budget.check()
+
+    def elapsed_ms(self):
+        return self.budget.elapsed_ms() if self.budget is not None else 0
 
 
 class AgentState(MessagesState, total=False):

@@ -11,11 +11,12 @@ from psycopg import sql
 
 from app.agent import graph
 from app.agent.state import AgentContext
+from app.api.chat import Confirmation
 from app.core import db, security
 from app.core.config import settings
 from app.main import app
-from app.services import recovery, tickets, turns
-from app.services.leases import GuardedSaver, LeaseLost
+from app.services import budget, recovery, tickets, turns
+from app.services.leases import GuardedSaver, LeaseLost, check_owner, renew
 
 
 @pytest.fixture(scope="module")
@@ -145,6 +146,209 @@ def test_approval(employee, model):
             ).fetchone()["count"]
             == 1
         )
+
+
+def turn_row(turn_id):
+    with db.connect() as conn:
+        return conn.execute(
+            "SELECT * FROM conversation_turns WHERE turn_id=%s", (turn_id,)
+        ).fetchone()
+
+
+def test_budget_pause_and_resume(employee, model, monkeypatch):
+    _, client = employee
+    now = [0]
+    monkeypatch.setattr(budget, "monotonic", lambda: now[0])
+    invoke = model.invoke
+
+    def delayed(messages):
+        now[0] += 8
+        return invoke(messages)
+
+    monkeypatch.setattr(model, "invoke", delayed)
+    req = prepare(client, model)
+    assert turn_row(req["turn_id"])["elapsed_ms"] == 8000
+    now[0] += 3600
+    model.actions.append(("final_answer", {}))
+    assert client.post("/chat/confirm", json=req).json()["status"] == "completed"
+    assert turn_row(req["turn_id"])["elapsed_ms"] == 16000
+
+
+@pytest.mark.parametrize("crash", ["after_commit", "before_resume", "after_response"])
+def test_budget_recovery(employee, model, monkeypatch, crash):
+    uid, client = employee
+    req = prepare(client, model)
+    turn = req["turn_id"]
+    original = tickets.commit
+
+    def fail(*args):
+        if crash == "after_commit":
+            original(*args)
+        raise RuntimeError("offline")
+
+    with monkeypatch.context() as patch:
+        if crash == "after_commit":
+            patch.setattr(tickets, "commit", fail)
+        elif crash == "after_response":
+            model.actions.append(("final_answer", {}))
+            patch.setattr(turns, "publish", fail)
+        else:
+            patch.setattr(recovery, "_run", fail)
+        assert client.post("/chat/confirm", json=req).json()["status"] == "running"
+    assert "elapsed_ms" in turn_row(turn)
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE conversation_turns SET elapsed_ms=300000 WHERE turn_id=%s", (turn,)
+        )
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            recovery, "_run", lambda *_: pytest.fail("replayed exhausted turn")
+        )
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(recovery.recover_thread, [req["thread_id"]] * 2))
+    result = turns.latest(turn)
+    assert turn_row(turn)["retry_count"] == 0
+    assert (
+        result["status"]
+        == {
+            "after_commit": "partial",
+            "before_resume": "failed",
+            "after_response": "completed",
+        }[crash]
+    )
+    assert len(result["tickets"]) == int(crash != "before_resume")
+    with db.connect() as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM it_ticket WHERE requester_id=%s", (uid,)
+        ).fetchone()["count"] == len(result["tickets"])
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM messages WHERE turn_id=%s AND role='assistant'",
+                (turn,),
+            ).fetchone()["count"]
+            == 2
+        )
+    model.actions.append(("final_answer", {"kind": "greeting"}))
+    assert (
+        client.post(
+            "/chat", json={"thread_id": req["thread_id"], "message": "你好"}
+        ).json()["status"]
+        == "completed"
+    )
+
+
+def test_heartbeat_deadline_and_crash_accounting(employee, monkeypatch):
+    uid, _ = employee
+    tid, _ = turns.begin(uid, None, "VPN", None)
+    now = [0]
+    monkeypatch.setattr(budget, "monotonic", lambda: now[0])
+    first = recovery._context(turns.claim(tid), budget.TurnBudget(0))
+    now[0] = 23
+    renew(first)
+    assert turn_row(tid)["elapsed_ms"] == 23000
+    # A crash leaves the last durable sample. Recovery queue time is not execution time.
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE conversation_turns SET lease_expires_at=now() WHERE turn_id=%s",
+            (tid,),
+        )
+    now[0] += 3600
+    turn = turns.claim(tid)
+    second = recovery._context(turn, budget.TurnBudget(turn["elapsed_ms"]))
+    assert second.budget.remaining() == 277
+    now[0] += 272
+
+    class Stop:
+        def wait(self, seconds):
+            assert seconds == 5
+            now[0] += seconds
+            return False
+
+    recovery._heartbeat(second, Stop())
+    assert second.budget.cancelled.is_set()
+    assert turn_row(tid)["elapsed_ms"] == 300000
+    assert turns.claim(tid) is None
+    recovery.recover_thread(turn["thread_id"])
+    assert "超时" in turns.latest(tid)["reply"]
+
+
+def test_budget_stops_before_retrieval(employee, model, monkeypatch):
+    _, client = employee
+    now = [0]
+    monkeypatch.setattr(budget, "monotonic", lambda: now[0])
+    invoke = model.invoke
+    model.actions.append(("search_knowledge", {"query": "VPN"}))
+
+    def late(messages):
+        now[0] += 301
+        return invoke(messages)
+
+    monkeypatch.setattr(model, "invoke", late)
+    monkeypatch.setattr(
+        graph.tools, "retrieve", lambda *_: pytest.fail("late retrieval")
+    )
+    result = client.post("/chat", json={"message": "VPN"}).json()
+    assert "超时" in result["reply"]
+    assert turn_row(result["turn_id"])["closeout_attempts"] == 1
+
+
+def test_closeout_waits_for_ticket_transaction(employee, model):
+    uid, client = employee
+    req = prepare(client, model)
+    tid = req["turn_id"]
+    ctx = recovery._context(
+        turns.claim(tid, confirmation=Confirmation(**req), user=uid)
+    )
+    with db.connect() as conn:
+        check_owner(conn, ctx)
+        conn.execute(
+            "UPDATE conversation_turns SET elapsed_ms=300000,lease_expires_at=now() WHERE turn_id=%s",
+            (tid,),
+        )
+    # Hold the real row lock past the closeout lock timeout. Never infer "no ticket".
+    with db.connect() as conn:
+        conn.execute(
+            "SELECT 1 FROM conversation_turns WHERE turn_id=%s FOR UPDATE", (tid,)
+        )
+        conn.execute(
+            """INSERT INTO it_ticket(request_id,requester_id,thread_id,title,description,category,priority)
+                        VALUES (%s,%s,%s,'VPN','VPN','vpn','normal')""",
+            (req["request_id"], uid, req["thread_id"]),
+        )
+        recovery.recover_thread(req["thread_id"])
+        assert turn_row(tid)["closeout_attempts"] == 0
+    recovery.recover_thread(req["thread_id"])
+    assert len(turns.latest(tid)["tickets"]) == 1
+
+
+def test_closeout_verification_timeout_and_publish_retry(employee, model, monkeypatch):
+    uid, client = employee
+    req = prepare(client, model)
+    tid = req["turn_id"]
+    with db.connect() as conn:
+        conn.execute(
+            """UPDATE conversation_turns SET elapsed_ms=300000,review_decision='approve',
+        status='running',lease_owner=gen_random_uuid(),lease_expires_at=now() WHERE turn_id=%s""",
+            (tid,),
+        )
+
+    def timeout(*args, **kwargs):
+        raise TimeoutError()
+
+    monkeypatch.setattr(recovery, "_verified_ticket", timeout)
+    with monkeypatch.context() as patch:
+        patch.setattr(turns, "publish", timeout)
+        for _ in range(recovery.MAX_CLOSEOUT_ATTEMPTS + 1):
+            recovery.recover_thread()
+            with db.connect() as conn:
+                conn.execute(
+                    "UPDATE conversation_turns SET lease_expires_at=now() WHERE turn_id=%s",
+                    (tid,),
+                )
+        assert turn_row(tid)["closeout_attempts"] == recovery.MAX_CLOSEOUT_ATTEMPTS
+    recovery.recover_thread(req["thread_id"])
+    assert "待核实" in turns.latest(tid)["reply"]
+    assert not tickets.query(AgentContext(uid, "", "", "", 0))
 
 
 def test_concurrent_workers(employee):

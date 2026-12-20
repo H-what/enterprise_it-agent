@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS conversation_turns (
     CHECK (status NOT IN ('running','recovering') OR
            (lease_owner IS NOT NULL AND lease_expires_at IS NOT NULL))
 );
+ALTER TABLE conversation_turns
+    ADD COLUMN IF NOT EXISTS elapsed_ms bigint NOT NULL DEFAULT 0 CHECK (elapsed_ms >= 0),
+    ADD COLUMN IF NOT EXISTS closeout_attempts integer NOT NULL DEFAULT 0;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_one_active_turn_per_thread
 ON conversation_turns(thread_id)
 WHERE status IN ('pending','running','recovering','waiting_confirmation');

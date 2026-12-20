@@ -27,12 +27,29 @@ def check_owner(conn, ctx):
 
 
 def renew(ctx):
-    with connect() as conn:
+    with connect(bounded=True) as conn:
         check_owner(conn, ctx)
+        ctx.check_budget()
         conn.execute(
-            """UPDATE conversation_turns SET updated_at=now(),
-            lease_expires_at=now()+interval '60 seconds' WHERE turn_id=%s""",
-            (ctx.turn_id,),
+            """UPDATE conversation_turns SET updated_at=clock_timestamp(),
+            elapsed_ms=GREATEST(elapsed_ms,%s),
+            lease_expires_at=clock_timestamp()+interval '60 seconds' WHERE turn_id=%s""",
+            (ctx.elapsed_ms(), ctx.turn_id),
+        )
+
+
+def expire(ctx, reason):
+    # A late heartbeat must never revoke a successor's lease or reopen a draft.
+    with connect(bounded=True) as conn:
+        return (
+            conn.execute(
+                """UPDATE conversation_turns SET error_message=%s,
+            elapsed_ms=GREATEST(elapsed_ms,%s),lease_expires_at=clock_timestamp()
+            WHERE turn_id=%s AND lease_owner=%s AND lease_version=%s
+            AND status IN ('running','recovering')""",
+                (reason, ctx.elapsed_ms(), ctx.turn_id, ctx.owner, ctx.version),
+            ).rowcount
+            == 1
         )
 
 

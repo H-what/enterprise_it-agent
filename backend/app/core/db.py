@@ -11,9 +11,12 @@ from app.core.config import settings
 _schema = "public"
 
 
-def connect(*, autocommit=False):
+def connect(*, autocommit=False, bounded=False):
+    options = f"-c search_path={_schema}"
+    if bounded:
+        options += " -c lock_timeout=1500 -c statement_timeout=4000"
     return psycopg.connect(
-        options=f"-c search_path={_schema}",
+        options=options,
         dbname=settings.pg_database,
         host=settings.pg_host,
         port=settings.pg_port,
