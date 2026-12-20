@@ -37,6 +37,14 @@ uv run python -m uvicorn app.main:app --reload
 5. POST /chat/confirm 提交 {"thread_id":"原会话 UUID","turn_id":"原轮次 UUID","request_id":"草稿 UUID","action":"approve"}，取消使用 cancel。确认成功后从 tickets 读取实际工单号。后续可以按编号或类别查本人最近 5 张工单。
 6. GET /conversations 列出会话，GET /conversations/{thread_id}/messages 读取消息和卡片，使用 next_cursor 翻页。处理中可稍后刷新。后台每 60 秒扫描一次过期租约，打开会话也触发检查。
 
+## 知识库更新
+
+当前知识库由所有员工共享。只有具有上传权限的员工可写入，同名文件会替换整份文档，请用不同文件名区分不同资料。向量生成完成后，数据库按文件名串行提交各版本，最后成功提交的版本生效。失败的事务不会删除原有内容。旧版系统已遗留的多余片段会在下一次成功重传同名文档时一起清除。历史消息和引用不会被改写。
+
+每次上传一个 UTF-8 TXT 或未加密的文本型 PDF。文件上限为 10 MiB，整个请求额外允许 64 KiB 的表单开销。PDF 最多 200 页，提取文本最多 25 万字符，切片最多 500 个。超限返回 413，无法解析或没有有效文本返回 422。扫描件请先做文字识别。解析仍在 API 进程内执行，页数和字符数限制无法约束单页解压时的内存峰值。
+
+升级 langchain-postgres 后请运行带 --pg-integration 的测试，确认向量表映射、同名替换、并发写入和失败回滚仍可用。向量测试使用独立 schema 和本地模拟向量，依赖 public 中已安装的 vector 扩展。
+
 ## 测试
 
 ```powershell

@@ -149,6 +149,7 @@ def test_upload_permission(employee, monkeypatch):
     employee.app.dependency_overrides[auth.current_user] = lambda: dict(
         USER, can_upload=True
     )
+    rag.splitter.split_documents.return_value = [MagicMock()]
     rag.retriever.add_documents.return_value = 1
     rag.loader.load_document.side_effect = lambda path: path.read_bytes()
     assert employee.post("/documents", files=files).json() == {
@@ -156,3 +157,74 @@ def test_upload_permission(employee, monkeypatch):
         "chunks": 1,
     }
     rag.splitter.split_documents.assert_called_once_with(b"hello")
+
+
+@pytest.fixture
+def uploader(employee, monkeypatch):
+    from app.rag import retriever
+
+    employee.app.dependency_overrides[auth.current_user] = lambda: dict(
+        USER, can_upload=True
+    )
+    save = Mock(return_value=1)
+    monkeypatch.setattr(retriever, "add_documents", save)
+    return employee, save
+
+
+@pytest.mark.parametrize(
+    "filename,content,status",
+    [
+        ("../guide.txt", b"x", 400),
+        ("guide.txt", b" ", 422),
+        ("guide.txt", b"\xff", 422),
+        ("guide.txt", b"a\x00b", 422),
+        ("guide.pdf", b"not a pdf", 422),
+        ("guide.txt", b"x" * 250001, 413),
+    ],
+)
+def test_invalid_document(uploader, filename, content, status):
+    client, save = uploader
+    assert (
+        client.post("/documents", files={"file": (filename, content)}).status_code
+        == status
+    )
+    save.assert_not_called()
+
+
+def test_upload_limits(uploader, monkeypatch):
+    client, save = uploader
+    monkeypatch.setattr(documents, "MAX_FILE_BYTES", 8)
+    for size in (9, 70000):
+        assert (
+            client.post(
+                "/documents", files={"file": ("vpn.txt", b"x" * size)}
+            ).status_code
+            == 413
+        )
+    save.assert_not_called()
+    response = client.post("/documents", files={"file": ("vpn.txt", b"abcdefgh")})
+    assert response.status_code == 200
+    (doc,) = save.call_args.args[0]
+    assert doc.metadata["source"] == "vpn.txt" and doc.page_content == "abcdefgh"
+
+
+def test_pdf_page_and_chunk_limits(uploader, monkeypatch):
+    from io import BytesIO
+
+    from pypdf import PdfWriter
+
+    from app.rag import loader
+
+    client, save = uploader
+    pdf = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    writer.write(pdf)
+    files = {"file": ("guide.pdf", pdf.getvalue())}
+    assert client.post("/documents", files=files).status_code == 422
+    monkeypatch.setattr(loader, "MAX_PAGES", 0)
+    assert client.post("/documents", files=files).status_code == 413
+    monkeypatch.setattr(documents, "MAX_CHUNKS", 1)
+    files = {"file": ("guide.txt", b"a" * 1000)}
+    assert client.post("/documents", files=files).status_code == 413
+    save.assert_not_called()

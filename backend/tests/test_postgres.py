@@ -489,3 +489,63 @@ def test_exhausted_then_next_turn(employee, model, monkeypatch):
             ).fetchone()["count"]
             == 0
         )
+
+
+def test_replace_document(isolated, monkeypatch):
+    from langchain_core.documents import Document
+    from langchain_core.embeddings import DeterministicFakeEmbedding
+    from langchain_postgres import PGVector
+    from sqlalchemy import create_engine
+    from sqlalchemy.exc import IntegrityError
+
+    from app.rag import retriever
+
+    class IsolatedStore(PGVector):
+        def create_tables_if_not_exists(self):
+            # Force local tables even if public already contains the same names.
+            assert db._schema.startswith("test_agent_")
+            self.CollectionStore.__table__.create(engine)
+            self.EmbeddingStore.__table__.create(engine)
+
+    engine = create_engine(
+        settings.pg_connection,
+        connect_args={"options": f"-c search_path={db._schema},public"},
+    )
+    try:
+        store = IsolatedStore(
+            connection=engine,
+            create_extension=False,
+            embeddings=DeterministicFakeEmbedding(size=8),
+        )
+        monkeypatch.setattr(retriever, "_get_vector_store", lambda: store)
+
+        def chunks(*texts):
+            return [
+                Document(page_content=t, metadata={"source": "vpn.txt"}) for t in texts
+            ]
+
+        def contents():
+            return sorted(d.page_content for d in retriever.search("vpn", k=20))
+
+        store.add_documents(chunks("old", "tail"), ids=["vpn.txt:0", "vpn.txt:1"])
+        retriever.add_documents(
+            [Document(page_content="other", metadata={"source": "other.txt"})]
+        )
+        assert retriever.add_documents(chunks("new")) == 1
+        assert contents() == ["new", "other"]
+
+        with db.connect() as conn:
+            conn.execute(
+                "ALTER TABLE langchain_pg_embedding ADD CHECK (document <> 'broken')"
+            )
+        with pytest.raises(IntegrityError):
+            retriever.add_documents(chunks("broken"))
+        assert contents() == ["new", "other"]
+
+        with ThreadPoolExecutor(2) as pool:
+            assert list(
+                pool.map(retriever.add_documents, [chunks("a1", "a2"), chunks("b")])
+            ) == [2, 1]
+        assert contents() in (["a1", "a2", "other"], ["b", "other"])
+    finally:
+        engine.dispose()
