@@ -1,6 +1,6 @@
 # 企业 IT 知识库与智能工单 Agent
 
-后端使用 Python 3.13、FastAPI、LangGraph、通义千问和 PostgreSQL + pgvector。当前演示入口为 FastAPI 的 /docs，Streamlit 仍处于占位阶段。
+后端使用 Python 3.13、FastAPI、LangGraph、通义千问和 PostgreSQL + pgvector。桌面端使用 React、TypeScript 和 Vite。
 
 ## 本地启动
 
@@ -21,6 +21,26 @@ uv run python -m uvicorn app.main:app --reload
 ```
 
 建表命令可重复运行。升级已有环境时先运行 `uv run python -m app.core.db`，为 conversation_turns 补充 elapsed_ms 和 closeout_attempts 两列，再启动服务。开户时在终端交互输入至少 12 个字符的密码，普通员工开户省略 --can-upload。
+
+## 桌面工作台
+
+启动后端后，从仓库根目录打开第二个终端。前端使用 Node.js 24 和 pnpm 11 开发验证。
+
+```powershell
+cd frontend
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+打开 http://localhost:5173 并使用上一步开通的员工账号登录。访问令牌保存在当前标签页的 sessionStorage 中，退出时清除。发送首条消息时由后端创建会话。点击“我的工单”会新建一次对话，通过 Agent 查询本人的最近工单，可能产生模型费用。上传入口仅对具有上传权限的员工显示。
+
+开发和预览服务器将 /api/ 前缀去除后转发至 http://127.0.0.1:8000，可在启动前设置 IT_DESK_BACKEND 覆盖目标。执行 pnpm run build 生成 frontend/dist。部署时在 HTTPS 站点根目录托管这些文件，将 /api/ 按同样规则反向代理给 FastAPI。代理应允许超过 10 MiB 的表单请求和至少 330 秒的响应等待。浏览器需支持 crypto.randomUUID，开发请使用 localhost 或 127.0.0.1。
+
+### 浏览器联调
+
+后端依赖和数据库就绪后，在 frontend 运行 pnpm run test:e2e。该命令构建前端，启动临时 API 和本地预览服务，在 Edge 无头浏览器内操作页面。预览测试使用 127.0.0.1:4178，API 使用本地随机端口。需要数据库建 schema 的权限、public 中的 vector 扩展和已安装的 Microsoft Edge。安装了 Chrome 时可以设置 DESK_BROWSER=chrome。
+
+测试在独立 schema 内创建临时账号和向量表，运行真实鉴权、LangGraph、检索、工单与会话读写，结束时删除该 schema。对话模型和 Embedding 使用固定的本地测试实现，不调用付费服务。截图位于 frontend/test-results。
 
 ## 执行超时与恢复
 

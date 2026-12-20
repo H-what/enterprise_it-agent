@@ -30,3 +30,10 @@ Thumbs.db
 *.db
 *.sqlite3
 chroma/
+
+# React
+node_modules/
+dist/
+.pnpm-store/
+playwright-report/
+test-results/

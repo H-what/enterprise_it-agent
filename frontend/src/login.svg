@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 440" aria-hidden="true">
+<defs>
+<linearGradient id="a" x1="0" y1="0" x2=".95" y2=".4"><stop stop-color="#b3a7fc"/><stop offset=".49" stop-color="#8157fa"/><stop offset=".54" stop-color="#7345e8"/><stop offset="1" stop-color="#4c2bc8"/></linearGradient>
+<linearGradient id="b" x2=".92" y2=".68"><stop stop-color="#f1fcff"/><stop offset=".53" stop-color="#b8acff"/><stop offset="1" stop-color="#6939eb"/></linearGradient>
+<linearGradient id="g" x2="1" y2=".23"><stop stop-color="#fff" stop-opacity=".95"/><stop offset=".5" stop-color="#eeeaff" stop-opacity=".48"/><stop offset="1" stop-color="#d4d6ff" stop-opacity=".82"/></linearGradient>
+<linearGradient id="c" x2=".9" y2=".6"><stop stop-color="#acddff"/><stop offset=".5" stop-color="#764aef"/><stop offset="1" stop-color="#b480ff"/></linearGradient>
+<radialGradient id="ball" cx=".28" cy=".19" r=".86"><stop stop-color="white"/><stop offset=".4" stop-color="#b8aafa"/><stop offset="1" stop-color="#7242e9"/></radialGradient>
+<filter id="blur" x="-70%" y="-130%" width="240%" height="360%"><feGaussianBlur stdDeviation="16"/></filter>
+<path id="top" d="M-145 -15L-30 -76Q0 -92 30 -76L145 -15Q175 0 145 15L30 76Q0 92 -30 76L-145 15Q-175 0 -145 -15Z"/>
+<path id="edge" d="M-160 0V18Q-160 27 -145 34L-30 95Q0 110 30 95L145 34Q160 27 160 18V0Z"/>
+<path id="spark" d="M0 -65Q7 -8 65 0Q7 8 0 65Q-8 8 -65 0Q-8 -8 0 -65"/>
+</defs>
+<g transform="translate(320 215)">
+<g fill="none" stroke="white" stroke-width="1.4" opacity=".85"><ellipse rx="275" ry="100" transform="rotate(-21)"/><ellipse rx="260" ry="126" transform="rotate(20)" stroke-dasharray="3 6"/></g>
+<ellipse cy="143" rx="132" ry="34" filter="url(#blur)" fill="#8053ed" opacity=".36"/>
+<g transform="translate(0 49)"><use href="#edge" fill="url(#a)"/><use href="#top" fill="url(#b)" stroke="#edeaff" stroke-width="2"/></g>
+<g transform="translate(0 -6)"><use href="#edge" fill="url(#g)" stroke="white"/><use href="#top" fill="url(#g)" stroke="white" stroke-width="2"/></g>
+<use href="#top" transform="translate(0 -18) scale(.81)" fill="#8361f5" opacity=".52" filter="url(#blur)"/>
+<g transform="translate(0 -65)"><use href="#edge" fill="url(#g)" stroke="white"/><use href="#top" fill="url(#g)" stroke="white" stroke-width="2.4"/><use href="#spark" transform="scale(1.24 .76)" fill="url(#c)"/><use href="#spark" transform="translate(53 -25) scale(.32 .21)" fill="#9d7dfc"/></g>
+<circle cx="-211" cy="-71" r="16" fill="url(#ball)"/><circle cx="200" cy="101" r="22" fill="url(#ball)"/><circle cx="155" cy="-126" r="9" fill="url(#ball)"/>
+<use href="#spark" transform="translate(-180 98) scale(.32)" fill="white"/><use href="#spark" transform="translate(211 -65) scale(.42)" fill="white"/><use href="#spark" transform="translate(-126 -135) scale(.19)" fill="#9779f2"/>
+</g></svg>
