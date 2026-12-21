@@ -3,6 +3,7 @@ import {
   PanelLeft,
   Plus,
   Ticket,
+  ClipboardList,
   BookOpen,
   Search,
   MessageCircle,
@@ -18,6 +19,7 @@ import {
 import { type User, type Client, type Source, problem } from "./api";
 import { useChat } from "./useChat";
 import { Bubble } from "./Messages";
+import { TicketDesk } from "./TicketDesk";
 import { Brand, Modal, Orb } from "./ui";
 const prompts = [
   {
@@ -39,7 +41,8 @@ const prompts = [
     text: "请查询我最近的 5 张工单及处理进度。",
   },
 ];
-type Popup = "search" | "help" | "account" | "upload" | Source | null;
+type Popup =
+  "search" | "help" | "account" | "upload" | "mine" | "manage" | Source | null;
 type Props = { api: Client; user: User; logout: () => void };
 export function Workspace({ api, user, logout }: Props) {
   const chat = useChat(api);
@@ -146,13 +149,16 @@ export function Workspace({ api, user, logout }: Props) {
             新建会话
           </button>
           <div className="nav">
-            <button
-              disabled={blocked}
-              onClick={() => send(prompts[2].text, true)}
-            >
+            <button onClick={() => pop("mine")}>
               <Ticket />
               我的工单
             </button>
+            {(user.role === "it" || user.role === "admin") && (
+              <button onClick={() => pop("manage")}>
+                <ClipboardList />
+                工单管理
+              </button>
+            )}
             {user.can_upload && (
               <button onClick={() => pop("upload")}>
                 <BookOpen />
@@ -187,7 +193,15 @@ export function Workspace({ api, user, logout }: Props) {
             <div className="truncate">
               <b>{user.username}</b>
               <br />
-              <small>{user.can_upload ? "知识库维护员" : "员工"}</small>
+              <small>
+                {user.role === "admin"
+                  ? "管理员"
+                  : user.role === "it"
+                    ? "IT 运维"
+                    : user.can_upload
+                      ? "知识库维护员"
+                      : "员工"}
+              </small>
             </div>
             <button
               className="end"
@@ -297,7 +311,7 @@ export function Workspace({ api, user, logout }: Props) {
             换行。点击回复下方的文件名查看引用片段。
           </p>
           <p>
-            提交工单前请核对草稿。等待确认时可以另开会话。“我的工单”会新建会话，查询最近的工单。
+            提交工单前请核对草稿。等待确认时可以另开会话。在“我的工单”查看最新进展、确认关闭或重新打开。历史聊天卡片保留查询时的状态。
           </p>
         </Modal>
       )}
@@ -322,6 +336,14 @@ export function Workspace({ api, user, logout }: Props) {
         </Modal>
       )}
       {popup === "upload" && <Upload api={api} close={close} />}
+      {(popup === "mine" || popup === "manage") && (
+        <TicketDesk
+          api={api}
+          user={user}
+          manage={popup === "manage"}
+          close={close}
+        />
+      )}
       {popup && typeof popup === "object" && (
         <Modal title="知识来源" close={close}>
           <p>

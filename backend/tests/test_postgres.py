@@ -261,6 +261,54 @@ def test_lifecycle_inactive(lifecycle):
     assert act("boss", "assign", 3, assignee_id=ids["tech"]).status_code == 422
 
 
+def test_lifecycle_paging_and_revocation(lifecycle):
+    client, path, ids, headers, act = lifecycle
+    with db.connect() as conn:
+        for _ in range(20):
+            conn.execute(
+                """INSERT INTO it_ticket (request_id,requester_id,thread_id,title,
+                   description,category,priority)
+                   SELECT %s,requester_id,thread_id,title,description,category,priority
+                   FROM it_ticket WHERE ticket_id=%s""",
+                (uuid4(), path.split("/")[-1]),
+            )
+    first = client.get("/tickets").json()
+    last = client.get("/tickets?offset=20").json()
+    assert first["counts"] == {"open": 21}
+    assert len(first["items"]) == 20 and len(last["items"]) == 1
+    assert last["items"][0] not in first["items"]
+    assert (
+        client.get("/tickets?scope=all", headers=headers["tech"]).json()["counts"][
+            "open"
+        ]
+        >= 21
+    )
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE users SET role='employee' WHERE user_id=%s", (ids["tech"],)
+        )
+    assert client.get("/tickets?scope=all", headers=headers["tech"]).status_code == 403
+    assert act("tech", "claim", 0).status_code == 404
+
+
+def test_lifecycle_history_failure_rolls_back(lifecycle):
+    from psycopg.errors import CheckViolation
+
+    client, path, _, _, act = lifecycle
+    before = client.get(path).json()
+    with db.connect() as conn:
+        conn.execute(
+            "ALTER TABLE it_ticket_event ADD CONSTRAINT simulate_failure CHECK (false) NOT VALID"
+        )
+    try:
+        with pytest.raises(CheckViolation):
+            act("tech", "claim", 0)
+        assert client.get(path).json() == before
+    finally:
+        with db.connect() as conn:
+            conn.execute("ALTER TABLE it_ticket_event DROP CONSTRAINT simulate_failure")
+
+
 def turn_row(turn_id):
     with db.connect() as conn:
         return conn.execute(

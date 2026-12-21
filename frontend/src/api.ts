@@ -2,6 +2,7 @@ export interface User {
   user_id: number;
   username: string;
   can_upload: boolean;
+  role: "employee" | "it" | "admin";
 }
 export interface Conversation {
   thread_id: string;
@@ -19,9 +20,40 @@ export interface Ticket {
   title: string;
   category: string;
   priority: string;
-  status: string;
+  status: "open" | "in_progress" | "resolved" | "closed";
+  assignee?: string | null;
+  resolution?: string | null;
   updated_at: string;
 }
+export type Scope = "mine" | "pool" | "assigned" | "all";
+export interface TicketRow extends Ticket {
+  version: number;
+  requester: string;
+  requester_id: number;
+  assignee_id: number | null;
+  created_at: string;
+}
+export type TicketPage = {
+  items: TicketRow[];
+  counts: Partial<Record<Ticket["status"], number>>;
+};
+export type TicketAction =
+  | { action: "claim" | "close" }
+  | { action: "assign"; assignee_id: number }
+  | { action: "note" | "resolve" | "reopen"; text: string };
+export interface TicketDetail extends TicketRow {
+  description: string;
+  events: {
+    version: number;
+    action: TicketAction["action"];
+    actor: string;
+    assignee: string | null;
+    text: string | null;
+    created_at: string;
+    to_status: Ticket["status"];
+  }[];
+}
+export type Assignee = Pick<User, "username" | "user_id">;
 export interface Draft extends Pick<Ticket, "category" | "priority" | "title"> {
   request_id: string;
   description: string;
@@ -114,6 +146,20 @@ export const login = (username: string, password: string) =>
 export function client(token: string) {
   return {
     me: () => request<User>("/auth/me", token),
+    tickets: (scope: Scope, status: Ticket["status"] | "", offset: number) => {
+      const query = new URLSearchParams({ scope, offset: String(offset) });
+      if (status) query.set("status", status);
+      return request<TicketPage>("/tickets?" + query, token);
+    },
+    assignees: () => request<Assignee[]>("/tickets/assignees", token),
+    ticket: (id: string) =>
+      request<TicketDetail>("/tickets/" + encodeURIComponent(id), token),
+    act: (ticket: TicketRow, body: TicketAction) =>
+      request<TicketDetail>(
+        "/tickets/" + encodeURIComponent(ticket.ticket_id) + "/actions",
+        token,
+        { ...body, version: ticket.version },
+      ),
     conversations: () => request<Conversation[]>("/conversations", token),
     history: (id: string, cursor?: string) =>
       request<Page>(

@@ -20,7 +20,35 @@ uv run python -m app.core.security demo --can-upload
 uv run python -m uvicorn app.main:app --reload
 ```
 
-建表命令可重复运行。升级已有环境时先运行 `uv run python -m app.core.db`，为 conversation_turns 补充 elapsed_ms 和 closeout_attempts 两列，再启动服务。开户时在终端交互输入至少 12 个字符的密码，普通员工开户省略 --can-upload。
+建表命令可重复运行。升级已有环境时先备份，运行 `uv run python -m app.core.db`，再启动新版服务。命令补齐轮次预算字段、用户角色、工单处理字段及事件表，保留已有工单。存量账号默认是普通员工，知识库上传权限保持不变。开户时在终端交互输入至少 12 个字符的密码，普通员工开户省略 --can-upload。
+
+### 配置工单处理人员
+
+在 backend 目录执行。按实际账号选择新建或调整角色，至少配置一名处理人员。角色配置只开放给具有数据库访问权限的部署人员。
+
+```powershell
+# 新建运维和管理员账号
+uv run python -m app.core.security it01 --role it
+uv run python -m app.core.security supervisor --role admin
+
+# 已有账号只改角色，保留密码和上传权限
+uv run python -m app.core.security demo --set-role it
+# 恢复普通员工角色
+uv run python -m app.core.security demo --set-role employee
+```
+
+变更角色后刷新页面更新入口。服务端每次请求重新检查角色。撤销处理权限前，建议先由管理员改派其在办工单。
+
+| 入口 | 用法 |
+| --- | --- |
+| 我的工单 | 查看本人提交的全部工单和进展。已解决时可确认关闭，也可填写原因重新打开 |
+| 工单管理 → 待接单 | 运维和管理员可接单，管理员还可选择处理人派单。包含升级前的待处理工单 |
+| 工单管理 → 我的处理 | 处理人填写公开进展或提交解决方案。处理说明和历史方案对申请人可见，请勿填写密码等敏感信息 |
+| 工单管理 → 全部工单 | 按状态筛选、查看数量和处理记录。管理员可以改派处理中的工单 |
+
+工单从待处理进入处理中，提交解决方案后等待申请人验收。重新打开时交回原处理人，若其已失去处理资格则回到待接单。确认关闭后不能再修改。如遇并发操作或网络中断，先刷新工单核实状态。
+
+参见[需求分析](docs/ticket-requirements.md)及[详细设计和接口契约](docs/superpowers/specs/2026-12-21-ticket-lifecycle-design.md)。
 
 ## 桌面工作台
 
@@ -32,7 +60,7 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-打开 http://localhost:5173 并使用上一步开通的员工账号登录。访问令牌保存在当前标签页的 sessionStorage 中，退出时清除。发送首条消息时由后端创建会话。点击“我的工单”会新建一次对话，通过 Agent 查询本人的最近工单，可能产生模型费用。上传入口仅对具有上传权限的员工显示。
+打开 http://localhost:5173 并使用上一步开通的员工账号登录。访问令牌保存在当前标签页的 sessionStorage 中，退出时清除。发送首条消息时由后端创建会话。“我的工单”和“工单管理”直接读取数据库，无需模型。首页“查询工单”和聊天查询由 Agent 查询本人最近工单，可能产生模型费用。历史消息保留当时的快照。上传入口仅对具有上传权限的员工显示。
 
 开发和预览服务器将 /api/ 前缀去除后转发至 http://127.0.0.1:8000，可在启动前设置 IT_DESK_BACKEND 覆盖目标。执行 pnpm run build 生成 frontend/dist。部署时在 HTTPS 站点根目录托管这些文件，将 /api/ 按同样规则反向代理给 FastAPI。代理应允许超过 10 MiB 的表单请求和至少 330 秒的响应等待。浏览器需支持 crypto.randomUUID，开发请使用 localhost 或 127.0.0.1。
 

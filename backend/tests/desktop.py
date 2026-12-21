@@ -86,10 +86,16 @@ def run():
         db._schema = schema
         db.setup()
         with db.connect() as conn:
-            for username, upload in (("lin.ran", True), ("employee", False)):
+            for username, upload, role in (
+                ("lin.ran", True, "employee"),
+                ("employee", False, "employee"),
+                ("requester", False, "employee"),
+                ("operator", False, "it"),
+                ("manager", False, "admin"),
+            ):
                 conn.execute(
-                    "INSERT INTO users(username,password_hash,can_upload) VALUES (%s,%s,%s)",
-                    (username, security.passwords.hash(password), upload),
+                    "INSERT INTO users(username,password_hash,can_upload,role) VALUES (%s,%s,%s,%s)",
+                    (username, security.passwords.hash(password), upload, role),
                 )
         store = LocalStore(
             connection=engine,

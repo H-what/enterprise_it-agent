@@ -1,7 +1,7 @@
 import { FileText, Ticket as TicketIcon } from "lucide-react";
 import type { Ticket, Message, Review, Source } from "./api";
 import logo from "./logo.svg";
-const names: Record<string, string> = {
+export const names: Record<string, string> = {
   vpn: "VPN",
   printer: "打印机",
   software: "软件",
@@ -30,6 +30,8 @@ function Card({ ticket: t }: { ticket: Ticket }) {
       </small>
       <br />
       <small>更新于 {new Date(t.updated_at).toLocaleString("zh-CN")}</small>
+      {t.assignee && <div>处理人 · {t.assignee}</div>}
+      {t.resolution && <p className="copy">解决方案 · {t.resolution}</p>}
     </div>
   );
 }
