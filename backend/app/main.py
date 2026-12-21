@@ -5,7 +5,7 @@ from threading import Event, Thread
 
 from fastapi import FastAPI
 
-from app.api import auth, chat, conversations, documents, health
+from app.api import auth, chat, conversations, documents, health, tickets
 from app.core.config import settings
 from app.core.logging import setup_logging
 from app.services.recovery import recovery_loop
@@ -31,6 +31,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(chat.router)
     app.include_router(documents.router)
+    app.include_router(tickets.router)
     return app
 
 

@@ -51,7 +51,8 @@ def test_provision_login_and_disable(client, db, monkeypatch):
     result = db.execute.return_value.fetchone
     result.return_value = {"user_id": 7}
     security.main()
-    name, hashed, upload = db.execute.call_args.args[1]
+    name, hashed, upload, role = db.execute.call_args.args[1]
+    assert role == "employee"
     assert name == USER["username"] and upload and hashed.startswith("$argon2id$")
 
     credentials = {"username": name, "password": password}
@@ -73,6 +74,17 @@ def test_provision_login_and_disable(client, db, monkeypatch):
     result.return_value = dict(USER, password_hash=hashed)
     credentials["password"] += "x"
     assert client.post("/auth/login", json=credentials).status_code == 401
+
+
+def test_provision_roles(db, monkeypatch):
+    monkeypatch.setattr(security, "getpass", lambda prompt: "a-long-test-password")
+    monkeypatch.setattr(sys, "argv", ["security", "worker", "--role", "it"])
+    security.main()
+    assert db.execute.call_args.args[1][-1] == "it"
+    monkeypatch.setattr(sys, "argv", ["security", "worker", "--set-role", "admin"])
+    security.main()
+    sql, params = db.execute.call_args.args
+    assert "UPDATE users SET role" in sql and params == ("admin", "worker")
 
 
 def test_reject_invalid_tokens(client, db):

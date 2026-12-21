@@ -31,7 +31,7 @@ def login(body: Login) -> dict:
 
     with connect() as conn:
         row = conn.execute(
-            """SELECT user_id, username, can_upload, password_hash
+            """SELECT user_id, username, can_upload, role, password_hash
                FROM users WHERE username = %s AND is_active""",
             (body.username.strip(),),
         ).fetchone()
@@ -59,7 +59,7 @@ def current_user(
 
     with connect() as conn:
         user = conn.execute(
-            """SELECT user_id, username, can_upload FROM users
+            """SELECT user_id, username, can_upload, role FROM users
                WHERE user_id = %s AND is_active""",
             (user_id,),
         ).fetchone()

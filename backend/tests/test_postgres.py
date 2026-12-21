@@ -148,6 +148,119 @@ def test_approval(employee, model):
         )
 
 
+@pytest.fixture
+def lifecycle(employee, model):
+    uid, client = employee
+    req = prepare(client, model)
+    model.actions.append(("final_answer", {}))
+    ticket = client.post("/chat/confirm", json=req).json()["tickets"][0]
+    path = "/tickets/" + ticket["ticket_id"]
+    assert client.get(path).status_code == 200
+    ids = {"owner": uid}
+    with db.connect() as conn:
+        for name, role in (
+            ("other", "employee"),
+            ("tech", "it"),
+            ("second", "it"),
+            ("boss", "admin"),
+        ):
+            ids[name] = conn.execute(
+                "INSERT INTO users(username,password_hash,role) VALUES (%s,'!',%s) RETURNING user_id",
+                (uuid4().hex, role),
+            ).fetchone()["user_id"]
+    headers = {
+        name: {"Authorization": "Bearer " + security.create_access_token(user_id)}
+        for name, user_id in ids.items()
+    }
+
+    def act(who, action, version, **fields):
+        return client.post(
+            path + "/actions",
+            headers=headers[who],
+            json={"action": action, "version": version, **fields},
+        )
+
+    return client, path, ids, headers, act
+
+
+def test_lifecycle(lifecycle):
+    client, path, ids, headers, act = lifecycle
+    db.setup()
+    assert client.get("/auth/me").json()["role"] == "employee"
+    assert client.get("/tickets").json()["items"][0]["version"] == 0
+    assert client.get("/tickets?scope=pool").status_code == 403
+    assert client.get("/tickets?scope=all").status_code == 403
+    assert client.get(path, headers=headers["other"]).status_code == 404
+    assert client.get("/tickets", headers=headers["tech"]).json()["items"] == []
+    assert client.get("/tickets/assignees", headers=headers["tech"]).status_code == 403
+    staff = client.get("/tickets/assignees", headers=headers["boss"]).json()
+    assert ids["tech"] in {r["user_id"] for r in staff}
+    assert ids["owner"] not in {r["user_id"] for r in staff}
+    assert act("owner", "claim", 0).status_code == 403
+    assert act("owner", "close", 0).status_code == 409
+    assert act("tech", "assign", 0, assignee_id=ids["tech"]).status_code == 403
+    assert act("boss", "assign", 0, assignee_id=ids["other"]).status_code == 422
+    assert act("tech", "claim", 0, status="closed").status_code == 422
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda who: act(who, "claim", 0), ("tech", "second")))
+    assert sorted(r.status_code for r in results) == [200, 409]
+    winner, loser = ("tech", "second") if results[0].is_success else ("second", "tech")
+    assert (
+        client.get("/tickets?scope=assigned", headers=headers[winner]).json()["counts"][
+            "in_progress"
+        ]
+        == 1
+    )
+    assert (
+        act("boss", "assign", 1, assignee_id=ids[loser]).json()["assignee_id"]
+        == ids[loser]
+    )
+    assert act(winner, "resolve", 2, text="越权").status_code == 403
+    assert act(loser, "resolve", 2, text="   ").status_code == 422
+    assert act(loser, "note", 2, text="检查网关").json()["status"] == "in_progress"
+    assert act(loser, "resolve", 2, text="页面过期").status_code == 409
+    fixed = act(loser, "resolve", 3, text="修改配置").json()
+    assert fixed["status"] == "resolved" and fixed["resolved_at"]
+    assert act(winner, "close", 4).status_code == 403
+    assert act("owner", "reopen", 4).status_code == 422
+    reopened = act("owner", "reopen", 4, text="仍然失败").json()
+    assert reopened["status"] == "in_progress" and not reopened["resolution"]
+    assert act(loser, "resolve", 5, text="重置网关").status_code == 200
+    closed = act("owner", "close", 6).json()
+    assert closed["status"] == "closed" and closed["closed_at"]
+    assert [e["action"] for e in closed["events"]] == [
+        "claim",
+        "assign",
+        "note",
+        "resolve",
+        "reopen",
+        "resolve",
+        "close",
+    ]
+    assert closed["events"][3]["text"] == "修改配置"
+    assert act("owner", "reopen", 7, text="迟到").status_code == 409
+    assert client.get(path).json() == closed
+    assert not client.get("/tickets?status=open").json()["items"]
+    ctx = AgentContext(ids["owner"], "", "", "", 0)
+    assert not tickets.duplicates(ctx, "vpn")
+    card = tickets.query(ctx)[0]
+    assert card["resolution"] == "重置网关" and card["assignee"] == closed["assignee"]
+
+
+def test_lifecycle_inactive(lifecycle):
+    client, path, ids, headers, act = lifecycle
+    assert act("boss", "assign", 0, assignee_id=ids["tech"]).is_success
+    assert act("tech", "resolve", 1, text="更新证书").is_success
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE users SET is_active=false WHERE user_id=%s", (ids["tech"],)
+        )
+    assert client.get(path, headers=headers["tech"]).status_code == 401
+    reopened = act("owner", "reopen", 2, text="证书仍无效").json()
+    assert reopened["status"] == "open" and reopened["assignee_id"] is None
+    assert act("boss", "assign", 3, assignee_id=ids["tech"]).status_code == 422
+
+
 def turn_row(turn_id):
     with db.connect() as conn:
         return conn.execute(

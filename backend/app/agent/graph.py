@@ -237,6 +237,12 @@ def build_graph(checkpointer):
             runtime.context.check_budget()
             return _record(state, "工具执行失败", name + "_error")
         merged = {**evidence[key], **{row[field]: row for row in rows}}
+        if name == "query_ticket":
+            # Keep staff-authored text in evidence for the UI, outside model input.
+            rows = [
+                {k: v for k, v in row.items() if k not in ("assignee", "resolution")}
+                for row in rows
+            ]
         return _record(
             state, rows, name + ("_ok" if rows else "_empty"), **{key: merged}
         )

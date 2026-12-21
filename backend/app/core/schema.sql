@@ -71,3 +71,29 @@ CREATE TABLE IF NOT EXISTS it_ticket (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS ticket_candidates ON it_ticket(requester_id,category,status,created_at DESC);
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS role text NOT NULL DEFAULT 'employee'
+    CHECK (role IN ('employee','it','admin'));
+ALTER TABLE it_ticket
+    ADD COLUMN IF NOT EXISTS assignee_id bigint REFERENCES users,
+    ADD COLUMN IF NOT EXISTS resolution text,
+    ADD COLUMN IF NOT EXISTS resolved_at timestamptz,
+    ADD COLUMN IF NOT EXISTS closed_at timestamptz,
+    ADD COLUMN IF NOT EXISTS version integer NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS ticket_mine ON it_ticket(requester_id,updated_at DESC,ticket_id DESC);
+CREATE INDEX IF NOT EXISTS ticket_queue ON it_ticket(status,updated_at DESC,ticket_id DESC);
+CREATE INDEX IF NOT EXISTS ticket_assigned ON it_ticket(assignee_id,updated_at DESC,ticket_id DESC)
+    WHERE status='in_progress';
+
+CREATE TABLE IF NOT EXISTS it_ticket_event (
+    ticket_id text NOT NULL REFERENCES it_ticket,
+    version integer NOT NULL,
+    actor_id bigint NOT NULL REFERENCES users,
+    action text NOT NULL CHECK (action IN ('claim','assign','note','resolve','reopen','close')),
+    from_status text NOT NULL,
+    to_status text NOT NULL,
+    assignee_id bigint REFERENCES users,
+    text text,
+    created_at timestamptz NOT NULL,
+    PRIMARY KEY (ticket_id,version)
+);

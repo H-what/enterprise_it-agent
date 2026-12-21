@@ -20,7 +20,9 @@ def _find(context, ticket_id=None, category=None, active_only=False):
     with connect(bounded=True) as conn:
         context.check_budget()
         rows = conn.execute(
-            """SELECT ticket_id, title, category, priority, status, updated_at FROM it_ticket
+            """SELECT ticket_id, title, category, priority, status, updated_at, resolution,
+                      (SELECT username FROM users WHERE user_id=assignee_id) AS assignee
+            FROM it_ticket
             WHERE """
             + " AND ".join(filters)
             + " ORDER BY created_at DESC LIMIT 5",
