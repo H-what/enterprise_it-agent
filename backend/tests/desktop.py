@@ -1,5 +1,6 @@
 """Run the desktop browser suite against an isolated FastAPI + PostgreSQL instance."""
 
+import base64
 import json
 import os
 import secrets
@@ -22,6 +23,7 @@ from app.core import db, security
 from app.core.config import settings
 from app.main import app
 from app.rag import retriever
+from tests.pdf import mixed_pdf
 
 
 class DesktopModel:
@@ -128,6 +130,7 @@ def run():
                         **os.environ,
                         "IT_DESK_BACKEND": f"http://127.0.0.1:{port}",
                         "DESK_TEST_PASSWORD": password,
+                        "DESK_PDF": base64.b64encode(mixed_pdf()).decode("ascii"),
                     },
                     check=True,
                 )

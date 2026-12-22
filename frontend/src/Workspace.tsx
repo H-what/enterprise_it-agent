@@ -16,7 +16,13 @@ import {
   RefreshCw,
   LogOut,
 } from "lucide-react";
-import { type User, type Client, type Source, problem } from "./api";
+import {
+  type User,
+  type Client,
+  type Source,
+  type UploadResult,
+  problem,
+} from "./api";
 import { useChat } from "./useChat";
 import { Bubble } from "./Messages";
 import { TicketDesk } from "./TicketDesk";
@@ -360,7 +366,7 @@ export function Workspace({ api, user, logout }: Props) {
 function Upload({ api, close }: { api: Client; close: () => void }) {
   const [busy, work] = useState(false);
   const [error, report] = useState("");
-  const [done, finish] = useState("");
+  const [done, finish] = useState<UploadResult>();
   async function upload(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const file = new FormData(e.currentTarget).get("file");
@@ -374,8 +380,7 @@ function Upload({ api, close }: { api: Client; close: () => void }) {
     report("");
     work(true);
     try {
-      const result = await api.upload(file);
-      finish(result.filename + " 已入库，共 " + result.chunks + " 个片段。");
+      finish(await api.upload(file));
     } catch (e) {
       report(problem(e));
     } finally {
@@ -385,12 +390,27 @@ function Upload({ api, close }: { api: Client; close: () => void }) {
   return (
     <Modal title={done ? "上传完成" : "上传知识文档"} close={close}>
       {done ? (
-        <p>{done}</p>
+        <div role="status">
+          <p>
+            {done.filename} 已入库，共 {done.chunks} 个片段。
+          </p>
+          {done.skipped_pages?.length ? (
+            <p>第 {done.skipped_pages.join("、")} 页未提取到文字，已跳过。</p>
+          ) : null}
+          {done.image_pages?.length ? (
+            <p>
+              第 {done.image_pages.join("、")} 页含图片，仅收录了可提取的文字。
+            </p>
+          ) : null}
+          {done.skipped_pages?.length || done.image_pages?.length ? (
+            <p>如果缺少重要内容，请先做文字识别或补充文字说明，再同名上传。</p>
+          ) : null}
+        </div>
       ) : (
         <form onSubmit={upload}>
           <p>
             支持 UTF-8 TXT 和未加密的文本型 PDF，最大 10
-            MiB。所有员工均可检索，同名文档将被替换。
+            MiB。图片中的文字不会自动识别。所有员工均可检索，同名文档将被替换。
           </p>
           <input
             type="file"

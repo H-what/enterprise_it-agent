@@ -170,3 +170,18 @@ test("管理员派单、IT 处理、员工退回与确认关闭", async ({ page,
   await expect(page.locator(".panel")).toContainText("已恢复网关");
   await expect(page.locator(".panel")).toContainText("已关闭");
 });
+
+test("上传图文 PDF 时显示缺失页码和图片提醒", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: "上传知识文档" }).click();
+  await page.getByLabel("选择知识文档").setInputFiles({
+    name: "printer.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from(process.env.DESK_PDF!, "base64"),
+  });
+  await page.getByRole("button", { name: "确认上传" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("printer.pdf 已入库");
+  await expect(dialog).toContainText("第 1、3 页未提取到文字");
+  await expect(dialog).toContainText("第 2 页含图片");
+});

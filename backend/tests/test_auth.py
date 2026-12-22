@@ -3,6 +3,7 @@
 import secrets
 import sys
 from datetime import UTC, datetime
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 from uuid import UUID, uuid4
@@ -153,22 +154,26 @@ def test_history_ownership_cursor_and_recovery(employee, db, monkeypatch):
 
 
 def test_upload_permission(employee, monkeypatch):
-    rag = MagicMock()
-    monkeypatch.setitem(sys.modules, "app.rag", rag)
+    from app.rag import retriever
+
+    reserve = Mock(return_value=17)
+    monkeypatch.setattr(retriever, "reserve_version", reserve)
+    save = Mock(return_value=1)
+    monkeypatch.setattr(retriever, "add_documents", save)
     files = {"file": ("note.txt", b"hello")}
     assert employee.post("/documents", files=files).status_code == 403
-    rag.loader.load_document.assert_not_called()
+    reserve.assert_not_called()
+    save.assert_not_called()
     employee.app.dependency_overrides[auth.current_user] = lambda: dict(
         USER, can_upload=True
     )
-    rag.splitter.split_documents.return_value = [MagicMock()]
-    rag.retriever.add_documents.return_value = 1
-    rag.loader.load_document.side_effect = lambda path: path.read_bytes()
     assert employee.post("/documents", files=files).json() == {
         "filename": "note.txt",
         "chunks": 1,
     }
-    rag.splitter.split_documents.assert_called_once_with(b"hello")
+    reserve.assert_called_once()
+    assert save.call_args.kwargs["version"] == 17
+    assert save.call_args.args[0][0].page_content == "hello"
 
 
 @pytest.fixture
@@ -179,6 +184,7 @@ def uploader(employee, monkeypatch):
         USER, can_upload=True
     )
     save = Mock(return_value=1)
+    monkeypatch.setattr(retriever, "reserve_version", lambda: 42)
     monkeypatch.setattr(retriever, "add_documents", save)
     return employee, save
 
@@ -191,6 +197,7 @@ def uploader(employee, monkeypatch):
         ("guide.txt", b"\xff", 422),
         ("guide.txt", b"a\x00b", 422),
         ("guide.pdf", b"not a pdf", 422),
+        ("guide.txt", b"%PDF-1.7\nrenamed PDF", 422),
         ("guide.txt", b"x" * 250001, 413),
     ],
 )
@@ -221,8 +228,6 @@ def test_upload_limits(uploader, monkeypatch):
 
 
 def test_pdf_page_and_chunk_limits(uploader, monkeypatch):
-    from io import BytesIO
-
     from pypdf import PdfWriter
 
     from app.rag import loader
@@ -240,3 +245,51 @@ def test_pdf_page_and_chunk_limits(uploader, monkeypatch):
     files = {"file": ("guide.txt", b"a" * 1000)}
     assert client.post("/documents", files=files).status_code == 413
     save.assert_not_called()
+
+
+def test_stale_upload_conflict(uploader):
+    from app.rag import retriever
+
+    client, save = uploader
+    save.side_effect = retriever.VersionConflict("vpn.txt")
+    response = client.post("/documents", files={"file": ("vpn.txt", b"old")})
+    assert response.status_code == 409
+    assert "新版" in response.json()["detail"]
+
+
+def test_stream_and_path_loader_agree(tmp_path, monkeypatch):
+    from app.rag import loader
+
+    class BoundedStream(BytesIO):
+        def read(self, size=-1):
+            assert 0 < size <= 4 * loader.MAX_CHARS + 4
+            return super().read(size)
+
+    monkeypatch.setattr(loader, "MAX_CHARS", 8)
+    path = tmp_path / "手册.TXT"
+    path.write_bytes("VPN配置\r\n".encode("utf-8-sig"))
+    stream = BoundedStream(path.read_bytes())
+    stream.seek(5)
+    result = loader.load_stream(path.name, stream)
+    assert not stream.closed
+    assert loader.load_document(path) == result.documents
+    assert result.documents[0].page_content == "VPN配置\n"
+    assert result.documents[0].metadata == {"source": path.name}
+    with pytest.raises(loader.DocumentTooLarge):
+        loader.load_stream("a.txt", BoundedStream(b"x" * 100))
+
+
+def test_partial_pdf_reports_pages_and_preserves_source(uploader):
+    from tests.pdf import mixed_pdf
+
+    client, save = uploader
+    pdf = mixed_pdf()
+    response = client.post("/documents", files={"file": ("打印机.PDF", pdf)})
+    assert response.status_code == 200
+    assert response.json()["skipped_pages"] == [1, 3]
+    assert response.json()["image_pages"] == [2]
+    for chunk in save.call_args.args[0]:
+        assert chunk.metadata == {"source": "打印机.PDF", "page": 2}
+    fake = b"wrong" + pdf[5:]
+    assert client.post("/documents", files={"file": ("a.pdf", fake)}).status_code == 422
+    save.assert_called_once()

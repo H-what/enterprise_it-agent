@@ -1,7 +1,5 @@
 """文档上传接口。"""
 
-import shutil
-import tempfile
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, UploadFile
@@ -16,7 +14,7 @@ MAX_CHUNKS = 500
 
 
 class UploadRoute(APIRoute):
-    """在 multipart 落盘前限制整个请求，包括没有 Content-Length 的上传。"""
+    """在解析 multipart 时累计请求体大小，包括没有 Content-Length 的上传。"""
 
     def get_route_handler(self):
         handle = super().get_route_handler()
@@ -59,24 +57,28 @@ def upload_document(file: UploadFile, user: CurrentUser) -> dict:
 
     from app.rag import loader, retriever, splitter
 
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete_on_close=False) as tmp:
-        shutil.copyfileobj(file.file, tmp)
-        tmp.close()
-        try:
-            documents = loader.load_document(Path(tmp.name))
-        except DocumentTooLarge as exc:
-            raise HTTPException(413, str(exc)) from None
-        except (PyPdfError, ValueError):
-            raise HTTPException(
-                422, "请上传有效的 UTF-8 文本或未加密的文本型 PDF"
-            ) from None
+    version = retriever.reserve_version()
+    try:
+        parsed = loader.load_stream(filename, file.file)
+    except DocumentTooLarge as exc:
+        raise HTTPException(413, str(exc)) from None
+    except (PyPdfError, ValueError):
+        raise HTTPException(
+            422, "请上传有效的 UTF-8 文本或未加密的文本型 PDF"
+        ) from None
 
-    chunks = splitter.split_documents(documents)
+    chunks = splitter.split_documents(parsed.documents)
     if not chunks:
-        raise HTTPException(422, "未提取到有效文本")
+        raise HTTPException(422, "未提取到有效文本，扫描件请先进行文字识别")
     if len(chunks) > MAX_CHUNKS:
         raise HTTPException(413, "文档切片过多，请拆分上传")
-    for chunk in chunks:
-        chunk.metadata["source"] = filename
-    count = retriever.add_documents(chunks)
-    return {"filename": filename, "chunks": count}
+    try:
+        count = retriever.add_documents(chunks, version=version)
+    except retriever.VersionConflict:
+        raise HTTPException(409, "同名文档已有新版，本次上传未生效") from None
+    result = {"filename": filename, "chunks": count}
+    if parsed.skipped_pages:
+        result["skipped_pages"] = parsed.skipped_pages
+    if parsed.image_pages:
+        result["image_pages"] = parsed.image_pages
+    return result

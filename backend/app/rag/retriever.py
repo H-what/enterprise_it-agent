@@ -30,7 +30,17 @@ def _get_vector_store() -> PGVector:
     )
 
 
-def add_documents(documents: list[Document]) -> int:
+class VersionConflict(Exception):
+    """同名文档已有相同或更高的成功版本。"""
+
+
+def reserve_version() -> int:
+    """先取号再解析，关闭会话不会归还 PostgreSQL 序列号。"""
+    with _get_vector_store().session_maker() as session:
+        return session.scalar(text("SELECT nextval('document_version_seq')"))
+
+
+def add_documents(documents: list[Document], *, version: int | None = None) -> int:
     """按 collection 和文件名原子替换整份文档，包括旧版尾部切片。"""
     if not documents:
         raise ValueError("缺少文档切片")
@@ -38,6 +48,8 @@ def add_documents(documents: list[Document]) -> int:
     if not source or any(doc.metadata["source"] != source for doc in documents):
         raise ValueError("一次只能替换一份文档")
 
+    if version is None:
+        version = reserve_version()
     store = _get_vector_store()
     # 外部调用在事务前完成，避免占用数据库连接和同名文档锁。
     vectors = store.embeddings.embed_documents([d.page_content for d in documents])
@@ -51,6 +63,28 @@ def add_documents(documents: list[Document]) -> int:
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
             {"key": f"{collection.uuid}:{source}"},
         )
+        # 首次替换存量文档也可直接插入。后续切片写入失败时，版本号一同回滚。
+        published = session.scalar(
+            text("""
+                INSERT INTO knowledge_documents
+                    (collection_id, source, current_version, chunk_count)
+                VALUES (:collection, :source, :version, :count)
+                ON CONFLICT (collection_id, source) DO UPDATE SET
+                    current_version = EXCLUDED.current_version,
+                    chunk_count = EXCLUDED.chunk_count,
+                    updated_at = clock_timestamp()
+                WHERE knowledge_documents.current_version < EXCLUDED.current_version
+                RETURNING current_version
+            """),
+            {
+                "collection": collection.uuid,
+                "source": source,
+                "version": version,
+                "count": len(documents),
+            },
+        )
+        if published is None:
+            raise VersionConflict(source)
         session.execute(
             delete(row).where(
                 row.collection_id == collection.uuid,

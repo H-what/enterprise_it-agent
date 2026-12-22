@@ -56,6 +56,17 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_history ON messages(thread_id,created_at,message_id);
 
+-- Only successful publications advance current_version. Sequence gaps are expected.
+CREATE SEQUENCE IF NOT EXISTS document_version_seq AS bigint CACHE 1;
+CREATE TABLE IF NOT EXISTS knowledge_documents (
+    collection_id uuid NOT NULL,
+    source text NOT NULL,
+    current_version bigint NOT NULL CHECK (current_version > 0),
+    chunk_count integer NOT NULL CHECK (chunk_count > 0),
+    updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (collection_id, source)
+);
+
 CREATE SEQUENCE IF NOT EXISTS it_ticket_number START 1001;
 CREATE TABLE IF NOT EXISTS it_ticket (
     ticket_id text PRIMARY KEY DEFAULT ('IT-' || nextval('it_ticket_number')),

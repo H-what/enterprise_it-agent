@@ -84,6 +84,12 @@ export type Send = {
   thread_id?: string;
   client_message_id: string;
 };
+export type UploadResult = {
+  filename: string;
+  chunks: number;
+  skipped_pages?: number[];
+  image_pages?: number[];
+};
 export type Review = {
   thread_id: string;
   turn_id: string;
@@ -178,11 +184,7 @@ export function client(token: string) {
     upload: (file: File) => {
       const form = new FormData();
       form.append("file", file);
-      return request<{ filename: string; chunks: number }>(
-        "/documents",
-        token,
-        form,
-      );
+      return request<UploadResult>("/documents", token, form);
     },
   };
 }

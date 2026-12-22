@@ -653,6 +653,8 @@ def test_exhausted_then_next_turn(employee, model, monkeypatch):
 
 
 def test_replace_document(isolated, monkeypatch):
+    from threading import Event
+
     from langchain_core.documents import Document
     from langchain_core.embeddings import DeterministicFakeEmbedding
     from langchain_postgres import PGVector
@@ -688,6 +690,13 @@ def test_replace_document(isolated, monkeypatch):
         def contents():
             return sorted(d.page_content for d in retriever.search("vpn", k=20))
 
+        def published():
+            with db.connect() as conn:
+                return conn.execute(
+                    "SELECT current_version, chunk_count FROM knowledge_documents "
+                    "WHERE source = 'vpn.txt'"
+                ).fetchone()
+
         store.add_documents(chunks("old", "tail"), ids=["vpn.txt:0", "vpn.txt:1"])
         retriever.add_documents(
             [Document(page_content="other", metadata={"source": "other.txt"})]
@@ -703,10 +712,61 @@ def test_replace_document(isolated, monkeypatch):
             retriever.add_documents(chunks("broken"))
         assert contents() == ["new", "other"]
 
+        # A slow embedding call cannot replace a newer successful publication.
+        started, release = Event(), Event()
+        embed = DeterministicFakeEmbedding.embed_documents
+
+        def delayed(self, texts):
+            if texts[0] == "slow":
+                started.set()
+                assert release.wait(15)
+            if texts[0] == "failed":
+                raise TimeoutError
+            return embed(self, texts)
+
+        monkeypatch.setattr(DeterministicFakeEmbedding, "embed_documents", delayed)
+        with ThreadPoolExecutor(1) as pool:
+            slow = pool.submit(retriever.add_documents, chunks("slow", "tail"))
+            try:
+                assert started.wait(5)
+                assert retriever.add_documents(chunks("fast")) == 1
+            finally:
+                release.set()
+            with pytest.raises(retriever.VersionConflict):
+                slow.result()
+        assert contents() == ["fast", "other"]
+        before = published()
+        assert before["chunk_count"] == 1
+
+        # A failed newer upload must not fence out an earlier valid upload.
+        pending = retriever.reserve_version()
+        with pytest.raises(TimeoutError):
+            retriever.add_documents(chunks("failed"))
+        with pytest.raises(IntegrityError):
+            retriever.add_documents(chunks("broken"))
+        assert published() == before
+        assert contents() == ["fast", "other"]
+        assert retriever.add_documents(chunks("a1", "a2"), version=pending) == 2
+        assert pending > before["current_version"]
+        assert published() == {"current_version": pending, "chunk_count": 2}
+        with pytest.raises(retriever.VersionConflict):
+            retriever.add_documents(chunks("duplicate"), version=pending)
+        assert contents() == ["a1", "a2", "other"]
+
+        # Competing writers may acquire the lock in either order. The highest
+        # successful version wins and cannot leave any earlier trailing chunks.
+        older, newer = retriever.reserve_version(), retriever.reserve_version()
         with ThreadPoolExecutor(2) as pool:
-            assert list(
-                pool.map(retriever.add_documents, [chunks("a1", "a2"), chunks("b")])
-            ) == [2, 1]
-        assert contents() in (["a1", "a2", "other"], ["b", "other"])
+            first = pool.submit(
+                retriever.add_documents, chunks("first", "tail"), version=older
+            )
+            second = pool.submit(retriever.add_documents, chunks("last"), version=newer)
+            assert second.result() == 1
+            if first.exception() is None:
+                assert first.result() == 2
+            else:
+                assert isinstance(first.exception(), retriever.VersionConflict)
+        assert contents() == ["last", "other"]
+        assert published() == {"current_version": newer, "chunk_count": 1}
     finally:
         engine.dispose()
